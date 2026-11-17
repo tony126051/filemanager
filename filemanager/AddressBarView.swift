@@ -49,7 +49,10 @@ public struct AddressBarView: View {
                 .disabled(!tab.canGoUp)
                 .help(lang.tr("nav_up"))
                 
-                Button(action: { tab.refresh(showHidden: viewModel.showHiddenFiles) }) {
+                Button(action: {
+                    viewModel.refreshVolumes()
+                    tab.refresh(showHidden: viewModel.showHiddenFiles)
+                }) {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .semibold))
                         .frame(width: 28, height: 28)

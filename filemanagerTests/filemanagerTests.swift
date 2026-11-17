@@ -279,4 +279,62 @@ struct filemanagerTests {
         vm.showingAboutDialog = true
         #expect(vm.showingAboutDialog)
     }
+    
+    @Test func testVolumeInfoSDCardAndCapacities() {
+        let lm = LocalizationManager.shared
+        let previousLang = lm.currentLanguage
+        lm.currentLanguage = .en
+        defer { lm.currentLanguage = previousLang }
+        
+        let sdURL = URL(fileURLWithPath: "/Volumes/CAM_SD")
+        let mbCard = VolumeInfo(
+            url: sdURL,
+            name: "CAM_SD",
+            totalBytes: 512_000_000,
+            freeBytes: 256_000_000,
+            isRemovable: true,
+            isRoot: false,
+            isSDCard: true,
+            isEjectable: true
+        )
+        #expect(mbCard.isSDCard)
+        #expect(mbCard.isEjectable)
+        #expect(mbCard.isRemovable)
+        #expect(!mbCard.isRoot)
+        #expect(mbCard.usedBytes == 256_000_000)
+        #expect(mbCard.formattedDescription.contains("MB"))
+        
+        let gbCard = VolumeInfo(
+            url: URL(fileURLWithPath: "/Volumes/SDXC_64G"),
+            name: "SDXC_64G",
+            totalBytes: 64_000_000_000,
+            freeBytes: 32_000_000_000,
+            isRemovable: true,
+            isRoot: false,
+            isSDCard: true,
+            isEjectable: true
+        )
+        #expect(gbCard.formattedDescription.contains("GB"))
+    }
+    
+    @Test func testSystemHiddenVolumeFilteringAndRefreshVolumes() {
+        // macOS internal volumes should be filtered out
+        #expect(FileSystemManager.isSystemHiddenVolume(url: URL(fileURLWithPath: "/System/Volumes/VM"), name: "VM"))
+        #expect(FileSystemManager.isSystemHiddenVolume(url: URL(fileURLWithPath: "/Volumes/Recovery"), name: "Recovery"))
+        #expect(FileSystemManager.isSystemHiddenVolume(url: URL(fileURLWithPath: "/Volumes/Preboot"), name: "Preboot"))
+        
+        // Root and SD card / external volumes under /Volumes should be kept
+        #expect(!FileSystemManager.isSystemHiddenVolume(url: URL(fileURLWithPath: "/"), name: "Macintosh HD"))
+        #expect(!FileSystemManager.isSystemHiddenVolume(url: URL(fileURLWithPath: "/Volumes/NO NAME"), name: "NO NAME"))
+        #expect(!FileSystemManager.isSystemHiddenVolume(url: URL(fileURLWithPath: "/Volumes/EOS_DIGITAL"), name: "EOS_DIGITAL"))
+        
+        let volumes = FileSystemManager.shared.getMountedVolumes()
+        #expect(!volumes.isEmpty)
+        #expect(volumes.contains(where: { $0.isRoot }))
+        
+        let vm = ExplorerViewModel()
+        vm.refreshVolumes()
+        #expect(!vm.mountedVolumes.isEmpty)
+        #expect(vm.mountedVolumes.contains(where: { $0.isRoot }))
+    }
 }

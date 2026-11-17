@@ -52,11 +52,11 @@
 This method automatically downloads and installs the app to `/Applications` without triggering macOS browser quarantine flags:
 
 ```bash
-curl -sL https://github.com/tony126051/filemanager/releases/download/v1.0.0/filemanager-v1.0.0-macos.zip -o /tmp/fm.zip && unzip -q -o /tmp/fm.zip -d /Applications && rm /tmp/fm.zip
+curl -sL https://github.com/tony126051/filemanager/releases/download/v1.0.1/filemanager-v1.0.1-macos.zip -o /tmp/fm.zip && unzip -q -o /tmp/fm.zip -d /Applications && rm /tmp/fm.zip
 ```
 
 #### Option 2: Manual Download
-1. Download `filemanager-v1.0.0-macos.zip` from [GitHub Releases](https://github.com/tony126051/filemanager/releases/latest).
+1. Download `filemanager-v1.0.1-macos.zip` from [GitHub Releases](https://github.com/tony126051/filemanager/releases/latest).
 2. Unzip the file to extract `filemanager.app`.
 3. Drag `filemanager.app` into your **`/Applications`** folder.
 
@@ -129,11 +129,11 @@ codesign --force --deep --sign - build/Build/Products/Release/filemanager.app
 此方式直接透過命令列下載解壓至「應用程式」目錄，**不會被瀏覽器附加網路隔離旗標**：
 
 ```bash
-curl -sL https://github.com/tony126051/filemanager/releases/download/v1.0.0/filemanager-v1.0.0-macos.zip -o /tmp/fm.zip && unzip -q -o /tmp/fm.zip -d /Applications && rm /tmp/fm.zip
+curl -sL https://github.com/tony126051/filemanager/releases/download/v1.0.1/filemanager-v1.0.1-macos.zip -o /tmp/fm.zip && unzip -q -o /tmp/fm.zip -d /Applications && rm /tmp/fm.zip
 ```
 
 #### 方式二：手動下載
-1. 前往 [GitHub Releases](https://github.com/tony126051/filemanager/releases/latest) 下載最新版 `filemanager-v1.0.0-macos.zip`。
+1. 前往 [GitHub Releases](https://github.com/tony126051/filemanager/releases/latest) 下載最新版 `filemanager-v1.0.1-macos.zip`。
 2. 雙擊解壓縮出 **`filemanager.app`**。
 3. 將 **`filemanager.app`** 拖移至你的 **「應用程式 (Applications)」** 資料夾。
 

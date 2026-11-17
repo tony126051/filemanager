@@ -96,7 +96,10 @@ public struct ContentView: View {
                     .keyboardShortcut("t", modifiers: .command)
                 Button("") { viewModel.closeTab(at: viewModel.activeTabIndex) }
                     .keyboardShortcut("w", modifiers: .command)
-                Button("") { viewModel.activeTab?.refresh(showHidden: viewModel.showHiddenFiles) }
+                Button("") {
+                    viewModel.refreshVolumes()
+                    viewModel.activeTab?.refresh(showHidden: viewModel.showHiddenFiles)
+                }
                     .keyboardShortcut("r", modifiers: .command)
                 Button("") { viewModel.activeTab?.selectAll() }
                     .keyboardShortcut("a", modifiers: .command)

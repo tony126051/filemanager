@@ -52,7 +52,23 @@ public struct SidebarView: View {
             }
             
             // Section 2: This PC / 本機 (電腦磁碟)
-            Section(header: Text(lang.tr("this_pc")).font(.system(size: 11, weight: .bold)).foregroundColor(.secondary)) {
+            Section(header:
+                HStack {
+                    Text(lang.tr("this_pc"))
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button(action: {
+                        viewModel.refreshVolumes()
+                    }) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(lang.tr("nav_refresh"))
+                }
+            ) {
                 // System Applications folder
                 let appsURL = URL(fileURLWithPath: "/Applications")
                 SidebarRowItem(
@@ -67,12 +83,16 @@ public struct SidebarView: View {
                 
                 // Disks & Mounted Volumes with storage bar
                 ForEach(viewModel.mountedVolumes) { volume in
+                    let canEject = volume.isRemovable || volume.isEjectable || !volume.isRoot
                     VStack(alignment: .leading, spacing: 4) {
                         SidebarRowItem(
                             title: volume.name,
-                            icon: volume.isRoot ? "internaldrive.fill" : "externaldrive.fill",
-                            color: volume.isRoot ? .indigo : .teal,
-                            isSelected: tab.currentURL.path == volume.url.path,
+                            icon: volumeIconName(volume),
+                            color: volumeIconColor(volume),
+                            isSelected: tab.currentURL.standardizedFileURL.path == volume.url.standardizedFileURL.path,
+                            trailingIcon: canEject ? "eject.fill" : nil,
+                            trailingHelp: canEject ? lang.tr("menu_eject") : nil,
+                            trailingAction: canEject ? { viewModel.ejectVolume(volume) } : nil,
                             onTap: {
                                 tab.navigateTo(url: volume.url)
                             },
@@ -82,6 +102,12 @@ public struct SidebarView: View {
                                 }
                                 Button(lang.tr("cmd_properties")) {
                                     viewModel.showProperties(for: FileItem(url: volume.url))
+                                }
+                                if canEject {
+                                    Divider()
+                                    Button(lang.tr("menu_eject")) {
+                                        viewModel.ejectVolume(volume)
+                                    }
                                 }
                             }
                         )
@@ -131,6 +157,20 @@ public struct SidebarView: View {
         .frame(minWidth: 190, idealWidth: 230, maxWidth: 300)
     }
     
+    private func volumeIconName(_ volume: VolumeInfo) -> String {
+        if volume.isSDCard {
+            return "sdcard.fill"
+        }
+        return volume.isRoot ? "internaldrive.fill" : "externaldrive.fill"
+    }
+    
+    private func volumeIconColor(_ volume: VolumeInfo) -> Color {
+        if volume.isSDCard {
+            return .orange
+        }
+        return volume.isRoot ? .indigo : .teal
+    }
+    
     private func folderDisplayName(url: URL) -> String {
         lang.folderDisplayName(folderName: url.lastPathComponent)
     }
@@ -166,6 +206,8 @@ private struct SidebarRowItem<MenuContent: View>: View {
     let color: Color
     let isSelected: Bool
     var trailingIcon: String?
+    var trailingHelp: String?
+    var trailingAction: (() -> Void)?
     let onTap: () -> Void
     let contextMenu: () -> MenuContent
     
@@ -175,6 +217,8 @@ private struct SidebarRowItem<MenuContent: View>: View {
         color: Color,
         isSelected: Bool,
         trailingIcon: String? = nil,
+        trailingHelp: String? = nil,
+        trailingAction: (() -> Void)? = nil,
         onTap: @escaping () -> Void,
         @ViewBuilder contextMenu: @escaping () -> MenuContent
     ) {
@@ -183,6 +227,8 @@ private struct SidebarRowItem<MenuContent: View>: View {
         self.color = color
         self.isSelected = isSelected
         self.trailingIcon = trailingIcon
+        self.trailingHelp = trailingHelp
+        self.trailingAction = trailingAction
         self.onTap = onTap
         self.contextMenu = contextMenu
     }
@@ -201,9 +247,21 @@ private struct SidebarRowItem<MenuContent: View>: View {
             Spacer()
             
             if let trailingIcon = trailingIcon {
-                Image(systemName: trailingIcon)
-                    .font(.system(size: 9))
-                    .foregroundColor(.secondary.opacity(0.5))
+                if let trailingAction = trailingAction {
+                    Button(action: trailingAction) {
+                        Image(systemName: trailingIcon)
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary.opacity(0.75))
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(trailingHelp ?? "")
+                } else {
+                    Image(systemName: trailingIcon)
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary.opacity(0.5))
+                }
             }
         }
         .padding(.vertical, 4)
@@ -227,6 +285,8 @@ extension SidebarRowItem where MenuContent == EmptyView {
         color: Color,
         isSelected: Bool,
         trailingIcon: String? = nil,
+        trailingHelp: String? = nil,
+        trailingAction: (() -> Void)? = nil,
         onTap: @escaping () -> Void
     ) {
         self.title = title
@@ -234,6 +294,8 @@ extension SidebarRowItem where MenuContent == EmptyView {
         self.color = color
         self.isSelected = isSelected
         self.trailingIcon = trailingIcon
+        self.trailingHelp = trailingHelp
+        self.trailingAction = trailingAction
         self.onTap = onTap
         self.contextMenu = { EmptyView() }
     }

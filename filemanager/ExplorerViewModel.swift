@@ -5,6 +5,7 @@
 
 import AppKit
 import Combine
+import DiskArbitration
 import Foundation
 import SwiftUI
 
@@ -43,6 +44,12 @@ public final class ExplorerViewModel: ObservableObject {
     
     @Published public var statusMessage: String? = nil
     
+    nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var defaultObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var daSession: DASession?
+    nonisolated(unsafe) private var volumesWatchSource: DispatchSourceFileSystemObject?
+    nonisolated(unsafe) private var volumeRefreshTask: Task<Void, Never>?
+    
     public init() {
         // Setup initial default pinned locations (Windows 11 Quick Access standard)
         let fm = FileManager.default
@@ -66,6 +73,21 @@ public final class ExplorerViewModel: ObservableObject {
         self.activeTabIndex = 0
         
         refreshVolumes()
+        setupVolumeMonitoring()
+    }
+    
+    deinit {
+        volumeRefreshTask?.cancel()
+        volumesWatchSource?.cancel()
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        for observer in defaultObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let session = daSession {
+            DASessionSetDispatchQueue(session, nil)
+        }
     }
     
     public var activeTab: TabModel? {
@@ -77,6 +99,158 @@ public final class ExplorerViewModel: ObservableObject {
     
     public func refreshVolumes() {
         self.mountedVolumes = FileSystemManager.shared.getMountedVolumes()
+        if let tab = activeTab, tab.currentURL.standardizedFileURL.path == "/" {
+            tab.refresh(showHidden: showHiddenFiles)
+        }
+    }
+    
+    public func scheduleVolumeRefresh() {
+        refreshVolumes()
+        volumeRefreshTask?.cancel()
+        volumeRefreshTask = Task { @MainActor [weak self] in
+            let delaysNs: [UInt64] = [500_000_000, 1_000_000_000, 1_500_000_000, 3_000_000_000]
+            for delay in delaysNs {
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled, let self else { return }
+                self.refreshVolumes()
+            }
+        }
+    }
+    
+    public func ejectVolume(_ volume: VolumeInfo) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let volumePath = volume.url.standardizedFileURL.path
+        for tab in tabs {
+            let tabPath = tab.currentURL.standardizedFileURL.path
+            if tabPath == volumePath || tabPath.hasPrefix(volumePath + "/") {
+                tab.navigateTo(url: home)
+            }
+        }
+        
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await FileSystemManager.shared.ejectVolume(url: volume.url)
+                self.showStatus("\(LocalizationManager.shared.tr("menu_eject")): \(volume.name)")
+                self.scheduleVolumeRefresh()
+            } catch {
+                self.showStatus("\(LocalizationManager.shared.tr("menu_eject")): \(error.localizedDescription)")
+            }
+        }
+    }
+    
+    private func setupVolumeMonitoring() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        
+        let mountObserver = wsCenter.addObserver(
+            forName: NSWorkspace.didMountNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleVolumeRefresh()
+            }
+        }
+        
+        let renameObserver = wsCenter.addObserver(
+            forName: NSWorkspace.didRenameVolumeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleVolumeRefresh()
+            }
+        }
+        
+        let unmountObserver = wsCenter.addObserver(
+            forName: NSWorkspace.didUnmountNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let unmountedURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            Task { @MainActor [weak self] in
+                self?.handleVolumeUnmounted(volumeURL: unmountedURL)
+            }
+        }
+        
+        workspaceObservers = [mountObserver, renameObserver, unmountObserver]
+        
+        let activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshVolumes()
+            }
+        }
+        defaultObservers = [activeObserver]
+        
+        if let session = DASessionCreate(kCFAllocatorDefault) {
+            self.daSession = session
+            let context = Unmanaged.passUnretained(self).toOpaque()
+            DARegisterDiskAppearedCallback(session, nil, Self.diskAppearedCallback, context)
+            DARegisterDiskDescriptionChangedCallback(session, nil, nil, Self.diskDescriptionChangedCallback, context)
+            DARegisterDiskDisappearedCallback(session, nil, Self.diskDisappearedCallback, context)
+            DASessionSetDispatchQueue(session, DispatchQueue.main)
+        }
+        
+        let volumesFD = open("/Volumes", O_EVTONLY)
+        if volumesFD >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: volumesFD,
+                eventMask: [.write, .link, .delete, .rename],
+                queue: .main
+            )
+            source.setEventHandler { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.scheduleVolumeRefresh()
+                }
+            }
+            source.setCancelHandler {
+                close(volumesFD)
+            }
+            source.resume()
+            self.volumesWatchSource = source
+        }
+    }
+    
+    private func handleVolumeUnmounted(volumeURL: URL?) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let unmountedPath = volumeURL?.standardizedFileURL.path
+        for tab in tabs {
+            let tabPath = tab.currentURL.standardizedFileURL.path
+            let isInsideUnmounted: Bool
+            if let unmountedPath {
+                isInsideUnmounted = (tabPath == unmountedPath || tabPath.hasPrefix(unmountedPath + "/"))
+            } else {
+                isInsideUnmounted = false
+            }
+            if isInsideUnmounted || !FileManager.default.fileExists(atPath: tabPath) {
+                tab.navigateTo(url: home)
+            }
+        }
+        refreshVolumes()
+    }
+    
+    nonisolated private static let diskAppearedCallback: DADiskAppearedCallback = { _, context in
+        handleDiskArbitrationEvent(context)
+    }
+    
+    nonisolated private static let diskDescriptionChangedCallback: DADiskDescriptionChangedCallback = { _, _, context in
+        handleDiskArbitrationEvent(context)
+    }
+    
+    nonisolated private static let diskDisappearedCallback: DADiskDisappearedCallback = { _, context in
+        handleDiskArbitrationEvent(context)
+    }
+    
+    nonisolated private static func handleDiskArbitrationEvent(_ context: UnsafeMutableRawPointer?) {
+        guard let context else { return }
+        let viewModel = Unmanaged<ExplorerViewModel>.fromOpaque(context).takeUnretainedValue()
+        Task { @MainActor [weak viewModel] in
+            viewModel?.scheduleVolumeRefresh()
+        }
     }
     
     // MARK: - Tab Operations
