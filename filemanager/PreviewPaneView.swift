@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import ImageIO
 import QuickLookUI
 import SwiftUI
 
@@ -14,7 +15,7 @@ public struct PreviewPaneView: View {
     
     private var selectedItem: FileItem? {
         guard let url = tab.selectedURLs.first else { return nil }
-        return tab.items.first(where: { $0.url == url }) ?? FileItem(url: url)
+        return tab.item(for: url) ?? FileItem(url: url)
     }
     
     public var body: some View {
@@ -75,14 +76,7 @@ public struct PreviewPaneView: View {
         VStack(spacing: 12) {
             // Visual Preview
             if isImageFile(item) {
-                if let nsImage = NSImage(contentsOf: item.url) {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxHeight: 180)
-                        .cornerRadius(6)
-                        .shadow(radius: 2)
-                }
+                AsyncImagePreview(url: item.url, fallbackIcon: item.systemIcon)
             } else if isTextFile(item) {
                 TextFilePreview(url: item.url)
                     .frame(height: 180)
@@ -153,8 +147,9 @@ public struct PreviewPaneView: View {
                 }
                 MetadataRow(label: lang.tr("prop_created"), value: item.formattedCreationDate)
                 MetadataRow(label: lang.tr("sort_date_modified"), value: item.formattedDate)
-                if !item.permissionsString.isEmpty {
-                    MetadataRow(label: lang.tr("prop_octal_code"), value: item.permissionsString)
+                let perms = item.resolvedPermissionsString()
+                if !perms.isEmpty {
+                    MetadataRow(label: lang.tr("prop_octal_code"), value: perms)
                 }
                 MetadataRow(label: lang.tr("prop_hidden"), value: item.isHidden ? lang.tr("yes") : lang.tr("no"))
             }
@@ -210,15 +205,56 @@ private struct MetadataRow: View {
     }
 }
 
+private struct AsyncImagePreview: View {
+    let url: URL
+    let fallbackIcon: NSImage
+    @State private var loadedImage: NSImage?
+    
+    var body: some View {
+        Group {
+            if let nsImage = loadedImage {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 180)
+                    .cornerRadius(6)
+                    .shadow(radius: 2)
+            } else {
+                Image(nsImage: fallbackIcon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 64, height: 64)
+                    .padding(.vertical, 12)
+            }
+        }
+        .task(id: url) {
+            loadedImage = nil
+            let targetURL = url
+            let image = await Task.detached(priority: .utility) { () -> NSImage? in
+                guard let source = CGImageSourceCreateWithURL(targetURL as CFURL, nil) else {
+                    return NSImage(contentsOf: targetURL)
+                }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 512,
+                    kCGImageSourceCreateThumbnailWithTransform: true
+                ]
+                if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                }
+                return NSImage(contentsOf: targetURL)
+            }.value
+            if !Task.isCancelled {
+                loadedImage = image
+            }
+        }
+    }
+}
+
 private struct TextFilePreview: View {
     let url: URL
     @ObservedObject var lang = LocalizationManager.shared
-    
-    var textContent: String {
-        guard let data = try? Data(contentsOf: url) else { return lang.tr("preview_unavailable") }
-        let prefix = data.prefix(8192)
-        return String(decoding: prefix, as: UTF8.self)
-    }
+    @State private var textContent: String = ""
     
     var body: some View {
         ScrollView {
@@ -232,5 +268,22 @@ private struct TextFilePreview: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(Color.primary.opacity(0.1), lineWidth: 1)
         )
+        .task(id: url) {
+            let targetURL = url
+            let unavailable = lang.tr("preview_unavailable")
+            let loaded = await Task.detached(priority: .utility) { () -> String in
+                guard let handle = try? FileHandle(forReadingFrom: targetURL) else {
+                    return unavailable
+                }
+                defer { try? handle.close() }
+                guard let data = try? handle.read(upToCount: 8192) else {
+                    return unavailable
+                }
+                return String(decoding: data, as: UTF8.self)
+            }.value
+            if !Task.isCancelled {
+                textContent = loaded
+            }
+        }
     }
 }

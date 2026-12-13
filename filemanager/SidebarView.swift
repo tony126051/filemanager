@@ -21,7 +21,7 @@ public struct SidebarView: View {
                     color: .blue,
                     isSelected: tab.currentURL.path == FileManager.default.homeDirectoryForCurrentUser.path,
                     onTap: {
-                        tab.navigateTo(url: FileManager.default.homeDirectoryForCurrentUser)
+                        tab.navigateToAsync(url: FileManager.default.homeDirectoryForCurrentUser, showHidden: viewModel.showHiddenFiles)
                     }
                 )
                 
@@ -33,7 +33,7 @@ public struct SidebarView: View {
                         isSelected: tab.currentURL.path == url.path,
                         trailingIcon: "pin.fill",
                         onTap: {
-                            tab.navigateTo(url: url)
+                            tab.navigateToAsync(url: url, showHidden: viewModel.showHiddenFiles)
                         },
                         contextMenu: {
                             Button(lang.tr("menu_open_in_new_tab")) {
@@ -59,7 +59,7 @@ public struct SidebarView: View {
                         .foregroundColor(.secondary)
                     Spacer()
                     Button(action: {
-                        viewModel.refreshVolumes()
+                        viewModel.refreshVolumesAsync()
                     }) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 10, weight: .semibold))
@@ -77,7 +77,7 @@ public struct SidebarView: View {
                     color: .blue,
                     isSelected: tab.currentURL.path == appsURL.path,
                     onTap: {
-                        tab.navigateTo(url: appsURL)
+                        tab.navigateToAsync(url: appsURL, showHidden: viewModel.showHiddenFiles)
                     }
                 )
                 
@@ -94,7 +94,7 @@ public struct SidebarView: View {
                             trailingHelp: canEject ? lang.tr("menu_eject") : nil,
                             trailingAction: canEject ? { viewModel.ejectVolume(volume) } : nil,
                             onTap: {
-                                tab.navigateTo(url: volume.url)
+                                tab.navigateToAsync(url: volume.url, showHidden: viewModel.showHiddenFiles)
                             },
                             contextMenu: {
                                 Button(lang.tr("menu_open_in_new_tab")) {
@@ -148,7 +148,7 @@ public struct SidebarView: View {
                     color: .gray,
                     isSelected: tab.currentURL.path == trashURL.path,
                     onTap: {
-                        tab.navigateTo(url: trashURL)
+                        tab.navigateToAsync(url: trashURL, showHidden: viewModel.showHiddenFiles)
                     }
                 )
             }

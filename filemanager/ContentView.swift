@@ -97,8 +97,8 @@ public struct ContentView: View {
                 Button("") { viewModel.closeTab(at: viewModel.activeTabIndex) }
                     .keyboardShortcut("w", modifiers: .command)
                 Button("") {
-                    viewModel.refreshVolumes()
-                    viewModel.activeTab?.refresh(showHidden: viewModel.showHiddenFiles)
+                    viewModel.refreshVolumesAsync()
+                    viewModel.activeTab?.refreshAsync(showHidden: viewModel.showHiddenFiles)
                 }
                     .keyboardShortcut("r", modifiers: .command)
                 Button("") { viewModel.activeTab?.selectAll() }
@@ -113,7 +113,7 @@ public struct ContentView: View {
                     .keyboardShortcut("x", modifiers: .command)
                 Button("") { viewModel.pasteItems() }
                     .keyboardShortcut("v", modifiers: .command)
-                Button("") { viewModel.deleteSelectedItems(moveToTrash: true) }
+                Button("") { viewModel.deleteSelectedItemsAsync(moveToTrash: true) }
                     .keyboardShortcut(.delete, modifiers: .command)
                 Button("") { viewModel.startNewFolder() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])

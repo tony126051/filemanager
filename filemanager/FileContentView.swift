@@ -49,20 +49,38 @@ public struct FileContentView: View {
     }
     
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                guard let data = item as? Data,
-                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                DispatchQueue.main.async {
-                    do {
-                        try FileSystemManager.shared.copy(items: [url], to: tab.currentURL)
-                        tab.refresh(showHidden: viewModel.showHiddenFiles)
-                    } catch {
-                        viewModel.showStatus("拖放複製失敗: \(error.localizedDescription)")
-                    }
+        let destination = tab.currentURL
+        let targetTab = tab
+        let vm = viewModel
+        
+        Task {
+            var collectedURLs: [URL] = []
+            for provider in providers {
+                if let url = await Self.loadFileURL(from: provider) {
+                    collectedURLs.append(url)
+                }
+            }
+            if !collectedURLs.isEmpty {
+                await MainActor.run {
+                    vm.copyDroppedItems(urls: collectedURLs, to: destination, in: targetTab)
                 }
             }
         }
         return true
+    }
+    
+    private nonisolated static func loadFileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
+                if let data = item as? Data,
+                   let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    continuation.resume(returning: url)
+                } else if let url = item as? URL {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
     }
 }

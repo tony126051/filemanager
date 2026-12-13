@@ -15,17 +15,45 @@ public final class TabModel: ObservableObject, Identifiable {
     @Published public var currentURL: URL
     @Published public var history: [URL] = []
     @Published public var historyIndex: Int = 0
-    @Published public var items: [FileItem] = []
+    @Published public var items: [FileItem] = [] {
+        didSet {
+            itemsByURL = Dictionary(uniqueKeysWithValues: items.map { ($0.url, $0) })
+            rebuildDisplayedItems()
+        }
+    }
+    @Published public private(set) var displayedItems: [FileItem] = []
+    @Published public var isLoading: Bool = false
     @Published public var selectedURLs: Set<URL> = []
     @Published public var anchorURL: URL? = nil
     @Published public var showItemCheckboxes: Bool = false
     
-    @Published public var sortField: SortField = .name
-    @Published public var sortAscending: Bool = true
+    @Published public var sortField: SortField = .name {
+        didSet {
+            if sortField != oldValue {
+                rebuildDisplayedItems()
+            }
+        }
+    }
+    @Published public var sortAscending: Bool = true {
+        didSet {
+            if sortAscending != oldValue {
+                rebuildDisplayedItems()
+            }
+        }
+    }
     @Published public var viewMode: ViewMode = .details
-    @Published public var searchQuery: String = ""
+    @Published public var searchQuery: String = "" {
+        didSet {
+            if searchQuery != oldValue {
+                rebuildDisplayedItems()
+            }
+        }
+    }
     @Published public var isEditingAddress: Bool = false
     @Published public var addressText: String = ""
+    
+    private var itemsByURL: [URL: FileItem] = [:]
+    nonisolated(unsafe) private var loadTask: Task<Void, Never>?
     
     public init(initialURL: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.currentURL = initialURL
@@ -33,6 +61,24 @@ public final class TabModel: ObservableObject, Identifiable {
         self.historyIndex = 0
         self.addressText = initialURL.path
         loadContents()
+    }
+    
+    deinit {
+        loadTask?.cancel()
+    }
+    
+    public func item(for url: URL) -> FileItem? {
+        itemsByURL[url]
+    }
+    
+    public var selectedFilesTotalBytes: Int64 {
+        var total: Int64 = 0
+        for url in selectedURLs {
+            if let item = itemsByURL[url], !item.isDirectory {
+                total += item.fileSize
+            }
+        }
+        return total
     }
     
     public var title: String {
@@ -69,6 +115,22 @@ public final class TabModel: ObservableObject, Identifiable {
             return
         }
         
+        updateNavigationState(to: url, addToHistory: addToHistory)
+        loadContents()
+    }
+    
+    public func navigateToAsync(url: URL, addToHistory: Bool = true, showHidden: Bool = false) {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+            FileSystemManager.shared.openFile(url: url)
+            return
+        }
+        
+        updateNavigationState(to: url, addToHistory: addToHistory)
+        loadContentsAsync(showHidden: showHidden)
+    }
+    
+    private func updateNavigationState(to url: URL, addToHistory: Bool) {
         currentURL = url
         addressText = url.path
         selectedURLs.removeAll()
@@ -83,8 +145,6 @@ public final class TabModel: ObservableObject, Identifiable {
             history.append(url)
             historyIndex = history.count - 1
         }
-        
-        loadContents()
     }
     
     public func goBack() {
@@ -93,10 +153,22 @@ public final class TabModel: ObservableObject, Identifiable {
         navigateTo(url: history[historyIndex], addToHistory: false)
     }
     
+    public func goBackAsync(showHidden: Bool = false) {
+        guard canGoBack else { return }
+        historyIndex -= 1
+        navigateToAsync(url: history[historyIndex], addToHistory: false, showHidden: showHidden)
+    }
+    
     public func goForward() {
         guard canGoForward else { return }
         historyIndex += 1
         navigateTo(url: history[historyIndex], addToHistory: false)
+    }
+    
+    public func goForwardAsync(showHidden: Bool = false) {
+        guard canGoForward else { return }
+        historyIndex += 1
+        navigateToAsync(url: history[historyIndex], addToHistory: false, showHidden: showHidden)
     }
     
     public func goUp() {
@@ -105,24 +177,49 @@ public final class TabModel: ObservableObject, Identifiable {
         navigateTo(url: parentURL)
     }
     
+    public func goUpAsync(showHidden: Bool = false) {
+        guard canGoUp else { return }
+        let parentURL = currentURL.deletingLastPathComponent()
+        navigateToAsync(url: parentURL, showHidden: showHidden)
+    }
+    
     public func refresh(showHidden: Bool = false) {
         loadContents(showHidden: showHidden)
     }
     
-    public func loadContents(showHidden: Bool = false) {
-        let rawItems = FileSystemManager.shared.contents(of: currentURL, showHidden: showHidden)
-        self.items = sortAndFilterItems(rawItems)
+    public func refreshAsync(showHidden: Bool = false) {
+        loadContentsAsync(showHidden: showHidden)
     }
     
-    public var displayedItems: [FileItem] {
-        var result = items
-        
-        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let query = searchQuery.lowercased()
-            result = result.filter { $0.name.lowercased().contains(query) }
+    public func loadContents(showHidden: Bool = false) {
+        loadTask?.cancel()
+        isLoading = false
+        let rawItems = FileSystemManager.shared.contents(of: currentURL, showHidden: showHidden)
+        self.items = rawItems
+    }
+    
+    public func loadContentsAsync(showHidden: Bool = false) {
+        loadTask?.cancel()
+        let targetURL = currentURL
+        isLoading = true
+        loadTask = Task { @MainActor [weak self] in
+            let rawItems = await FileSystemManager.shared.contentsAsync(of: targetURL, showHidden: showHidden)
+            guard !Task.isCancelled, let self, self.currentURL == targetURL else { return }
+            self.items = rawItems
+            self.isLoading = false
         }
-        
-        return sortAndFilterItems(result)
+    }
+    
+    private func rebuildDisplayedItems() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [FileItem]
+        if trimmed.isEmpty {
+            filtered = items
+        } else {
+            let query = trimmed.lowercased()
+            filtered = items.filter { $0.name.lowercased().contains(query) }
+        }
+        self.displayedItems = sortAndFilterItems(filtered)
     }
     
     private func sortAndFilterItems(_ rawItems: [FileItem]) -> [FileItem] {

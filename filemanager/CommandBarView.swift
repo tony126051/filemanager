@@ -121,7 +121,7 @@ public struct CommandBarView: View {
                     tooltip: "\(lang.tr("cmd_delete")) (Cmd+Delete)",
                     isEnabled: hasSelection
                 ) {
-                    viewModel.deleteSelectedItems(moveToTrash: true)
+                    viewModel.deleteSelectedItemsAsync(moveToTrash: true)
                 }
             }
             
@@ -135,7 +135,6 @@ public struct CommandBarView: View {
                     ForEach(SortField.allCases) { field in
                         Button(action: {
                             tab.sortField = field
-                            tab.refresh(showHidden: viewModel.showHiddenFiles)
                         }) {
                             HStack {
                                 Text(field.localizedTitle)
@@ -152,7 +151,6 @@ public struct CommandBarView: View {
                 Section(lang.tr("cmd_sort_order")) {
                     Button(action: {
                         tab.sortAscending = true
-                        tab.refresh(showHidden: viewModel.showHiddenFiles)
                     }) {
                         HStack {
                             Text(lang.tr("cmd_ascending"))
@@ -163,7 +161,6 @@ public struct CommandBarView: View {
                     }
                     Button(action: {
                         tab.sortAscending = false
-                        tab.refresh(showHidden: viewModel.showHiddenFiles)
                     }) {
                         HStack {
                             Text(lang.tr("cmd_descending"))

@@ -18,14 +18,17 @@ public struct StatusBarView: View {
         tab.selectedURLs.count
     }
     
-    private var selectedItemsSizeText: String {
-        let selectedFiles = tab.items.filter { tab.selectedURLs.contains($0.url) && !$0.isDirectory }
-        let totalBytes = selectedFiles.reduce(Int64(0)) { $0 + $1.fileSize }
-        guard totalBytes > 0 else { return "" }
+    private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useAll]
         formatter.countStyle = .file
-        return formatter.string(fromByteCount: totalBytes)
+        return formatter
+    }()
+    
+    private var selectedItemsSizeText: String {
+        let totalBytes = tab.selectedFilesTotalBytes
+        guard totalBytes > 0 else { return "" }
+        return Self.byteFormatter.string(fromByteCount: totalBytes)
     }
     
     public var body: some View {
@@ -50,12 +53,21 @@ public struct StatusBarView: View {
                 }
             }
             
-            // Temporary status toast
-            if let status = viewModel.statusMessage {
+            // Temporary status toast & background activity indicator
+            if viewModel.isPerformingFileOperation || tab.isLoading {
                 Divider().frame(height: 12)
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.65)
+            }
+            if let status = viewModel.statusMessage {
+                if !viewModel.isPerformingFileOperation && !tab.isLoading {
+                    Divider().frame(height: 12)
+                }
                 Text(status)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(Windows11Theme.accentColor)
+                    .lineLimit(1)
                     .transition(.opacity)
             }
             

@@ -183,7 +183,8 @@ public struct PropertiesDialogView: View {
                 GridRow {
                     Text(lang.tr("prop_octal_code"))
                         .foregroundColor(.secondary)
-                    Text(item.permissionsString.isEmpty ? "755" : item.permissionsString)
+                    let perms = item.resolvedPermissionsString()
+                    Text(perms.isEmpty ? "755" : perms)
                         .font(.system(size: 11, design: .monospaced))
                 }
                 

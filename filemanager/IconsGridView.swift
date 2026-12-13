@@ -44,9 +44,10 @@ public struct IconsGridView: View {
                             iconSize: iconSize,
                             width: itemWidth,
                             isSelected: tab.selectedURLs.contains(item.url),
+                            showCheckbox: tab.showItemCheckboxes,
                             onDoubleClick: {
                                 if item.isDirectory && !item.isPackage {
-                                    tab.navigateTo(url: item.url)
+                                    tab.navigateToAsync(url: item.url, showHidden: viewModel.showHiddenFiles)
                                 } else {
                                     FileSystemManager.shared.openFile(url: item.url)
                                 }
@@ -79,9 +80,10 @@ private struct IconCardView: View {
     let iconSize: CGFloat
     let width: CGFloat
     let isSelected: Bool
+    let showCheckbox: Bool
     let onDoubleClick: () -> Void
     let viewModel: ExplorerViewModel
-    @ObservedObject var tab: TabModel
+    let tab: TabModel
     
     @State private var isHovering = false
     
@@ -131,7 +133,7 @@ private struct IconCardView: View {
                     .cornerRadius(3)
             }
             .buttonStyle(.plain)
-            .opacity((tab.showItemCheckboxes || isHovering || isSelected) ? 1.0 : 0.0)
+            .opacity((showCheckbox || isHovering || isSelected) ? 1.0 : 0.0)
             .padding(4),
             alignment: .topLeading
         )
@@ -139,17 +141,15 @@ private struct IconCardView: View {
         .onHover { hovering in
             isHovering = hovering
         }
-        .gesture(
-            TapGesture(count: 2).onEnded {
-                onDoubleClick()
-            }
-            .exclusively(before: TapGesture(count: 1).onEnded {
-                let flags = NSEvent.modifierFlags
-                let isCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
-                let isShift = flags.contains(.shift)
-                tab.select(item: item, isToggle: isCmdOrCtrl, isRange: isShift)
-            })
-        )
+        .onTapGesture(count: 2) {
+            onDoubleClick()
+        }
+        .onTapGesture(count: 1) {
+            let flags = NSEvent.modifierFlags
+            let isCmdOrCtrl = flags.contains(.command) || flags.contains(.control)
+            let isShift = flags.contains(.shift)
+            tab.select(item: item, isToggle: isCmdOrCtrl, isRange: isShift)
+        }
         .onRightClick {
             if !tab.selectedURLs.contains(item.url) {
                 tab.select(item: item, isToggle: false, isRange: false)

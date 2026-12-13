@@ -19,7 +19,7 @@ public struct AddressBarView: View {
         HStack(spacing: 6) {
             // Navigation History Buttons
             HStack(spacing: 2) {
-                Button(action: { tab.goBack() }) {
+                Button(action: { tab.goBackAsync(showHidden: viewModel.showHiddenFiles) }) {
                     Image(systemName: "arrow.left")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(width: 28, height: 28)
@@ -29,7 +29,7 @@ public struct AddressBarView: View {
                 .disabled(!tab.canGoBack)
                 .help(lang.tr("nav_back"))
                 
-                Button(action: { tab.goForward() }) {
+                Button(action: { tab.goForwardAsync(showHidden: viewModel.showHiddenFiles) }) {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(width: 28, height: 28)
@@ -39,7 +39,7 @@ public struct AddressBarView: View {
                 .disabled(!tab.canGoForward)
                 .help(lang.tr("nav_forward"))
                 
-                Button(action: { tab.goUp() }) {
+                Button(action: { tab.goUpAsync(showHidden: viewModel.showHiddenFiles) }) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(width: 28, height: 28)
@@ -50,8 +50,8 @@ public struct AddressBarView: View {
                 .help(lang.tr("nav_up"))
                 
                 Button(action: {
-                    viewModel.refreshVolumes()
-                    tab.refresh(showHidden: viewModel.showHiddenFiles)
+                    viewModel.refreshVolumesAsync()
+                    tab.refreshAsync(showHidden: viewModel.showHiddenFiles)
                 }) {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .semibold))
@@ -110,7 +110,7 @@ public struct AddressBarView: View {
                                 ForEach(breadcrumbs, id: \.url) { crumb in
                                     HStack(spacing: 2) {
                                         Button(action: {
-                                            tab.navigateTo(url: crumb.url)
+                                            tab.navigateToAsync(url: crumb.url, showHidden: viewModel.showHiddenFiles)
                                         }) {
                                             Text(crumb.name)
                                                 .font(.system(size: 12))
@@ -218,7 +218,7 @@ public struct AddressBarView: View {
         }
         let url = URL(fileURLWithPath: cleaned)
         if FileManager.default.fileExists(atPath: url.path) {
-            tab.navigateTo(url: url)
+            tab.navigateToAsync(url: url, showHidden: viewModel.showHiddenFiles)
         } else {
             viewModel.showStatus("Path not found: \(cleaned)")
         }

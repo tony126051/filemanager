@@ -94,13 +94,13 @@ public struct FileContextMenu: View {
         Divider()
         
         Button(action: {
-            viewModel.duplicateSelectedItems(items: targetURLs)
+            viewModel.duplicateSelectedItemsAsync(items: targetURLs)
         }) {
             Label(lang.tr("menu_duplicate_count", targetURLs.count), systemImage: "plus.square.on.square")
         }
         
         Button(action: {
-            viewModel.deleteSelectedItems(items: targetURLs, moveToTrash: true)
+            viewModel.deleteSelectedItemsAsync(items: targetURLs, moveToTrash: true)
         }) {
             Label(lang.tr("menu_delete_count", targetURLs.count), systemImage: "trash")
         }
@@ -133,7 +133,7 @@ public struct FileContextMenu: View {
     private var singleItemMenu: some View {
         Button(action: {
             if item.isDirectory && !item.isPackage {
-                tab.navigateTo(url: item.url)
+                tab.navigateToAsync(url: item.url, showHidden: viewModel.showHiddenFiles)
             } else {
                 FileSystemManager.shared.openFile(url: item.url)
             }
@@ -209,13 +209,13 @@ public struct FileContextMenu: View {
         }
         
         Button(action: {
-            viewModel.duplicateSelectedItems(items: [item.url])
+            viewModel.duplicateSelectedItemsAsync(items: [item.url])
         }) {
             Label(lang.tr("menu_duplicate"), systemImage: "plus.square.on.square")
         }
         
         Button(action: {
-            viewModel.deleteSelectedItems(items: [item.url], moveToTrash: true)
+            viewModel.deleteSelectedItemsAsync(items: [item.url], moveToTrash: true)
         }) {
             Label(lang.tr("cmd_delete"), systemImage: "trash")
         }

@@ -43,12 +43,14 @@ public final class ExplorerViewModel: ObservableObject {
     @Published public var showingAboutDialog: Bool = false
     
     @Published public var statusMessage: String? = nil
+    @Published public var isPerformingFileOperation: Bool = false
     
     nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var defaultObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var daSession: DASession?
     nonisolated(unsafe) private var volumesWatchSource: DispatchSourceFileSystemObject?
     nonisolated(unsafe) private var volumeRefreshTask: Task<Void, Never>?
+    nonisolated(unsafe) private var statusDismissTask: Task<Void, Never>?
     
     public init() {
         // Setup initial default pinned locations (Windows 11 Quick Access standard)
@@ -78,6 +80,7 @@ public final class ExplorerViewModel: ObservableObject {
     
     deinit {
         volumeRefreshTask?.cancel()
+        statusDismissTask?.cancel()
         volumesWatchSource?.cancel()
         for observer in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
@@ -100,19 +103,32 @@ public final class ExplorerViewModel: ObservableObject {
     public func refreshVolumes() {
         self.mountedVolumes = FileSystemManager.shared.getMountedVolumes()
         if let tab = activeTab, tab.currentURL.standardizedFileURL.path == "/" {
-            tab.refresh(showHidden: showHiddenFiles)
+            tab.refreshAsync(showHidden: showHiddenFiles)
+        }
+    }
+    
+    public func refreshVolumesAsync() {
+        Task { @MainActor [weak self] in
+            let volumes = await FileSystemManager.shared.getMountedVolumesAsync()
+            guard let self else { return }
+            if self.mountedVolumes != volumes {
+                self.mountedVolumes = volumes
+                if let tab = self.activeTab, tab.currentURL.standardizedFileURL.path == "/" {
+                    tab.refreshAsync(showHidden: self.showHiddenFiles)
+                }
+            }
         }
     }
     
     public func scheduleVolumeRefresh() {
-        refreshVolumes()
+        refreshVolumesAsync()
         volumeRefreshTask?.cancel()
         volumeRefreshTask = Task { @MainActor [weak self] in
             let delaysNs: [UInt64] = [500_000_000, 1_000_000_000, 1_500_000_000, 3_000_000_000]
             for delay in delaysNs {
                 try? await Task.sleep(nanoseconds: delay)
                 guard !Task.isCancelled, let self else { return }
-                self.refreshVolumes()
+                self.refreshVolumesAsync()
             }
         }
     }
@@ -181,7 +197,7 @@ public final class ExplorerViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshVolumes()
+                self?.refreshVolumesAsync()
             }
         }
         defaultObservers = [activeObserver]
@@ -340,19 +356,61 @@ public final class ExplorerViewModel: ObservableObject {
         
         guard !urlsToPaste.isEmpty else { return }
         
-        do {
-            if isCutOperation {
-                try FileSystemManager.shared.move(items: urlsToPaste, to: destination)
-                clipboardURLs.removeAll()
-                isCutOperation = false
-                showStatus("已移動 \(urlsToPaste.count) 個項目")
-            } else {
-                try FileSystemManager.shared.copy(items: urlsToPaste, to: destination)
-                showStatus("已貼上 \(urlsToPaste.count) 個項目")
+        let isCut = isCutOperation
+        let showHidden = showHiddenFiles
+        let totalCount = urlsToPaste.count
+        isPerformingFileOperation = true
+        showStatus(isCut ? "正在移動 0 / \(totalCount)..." : "正在複製 0 / \(totalCount)...", autoDismiss: false)
+        
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPerformingFileOperation = false }
+            do {
+                if isCut {
+                    try await FileSystemManager.shared.moveAsync(items: urlsToPaste, to: destination) { current, total, name in
+                        Task { @MainActor [weak self] in
+                            self?.showStatus("正在移動 \(current) / \(total): \(name)", autoDismiss: false)
+                        }
+                    }
+                    self.clipboardURLs.removeAll()
+                    self.isCutOperation = false
+                    self.showStatus("已移動 \(totalCount) 個項目")
+                } else {
+                    try await FileSystemManager.shared.copyAsync(items: urlsToPaste, to: destination) { current, total, name in
+                        Task { @MainActor [weak self] in
+                            self?.showStatus("正在複製 \(current) / \(total): \(name)", autoDismiss: false)
+                        }
+                    }
+                    self.showStatus("已貼上 \(totalCount) 個項目")
+                }
+                tab.refreshAsync(showHidden: showHidden)
+            } catch {
+                self.showStatus("操作失敗: \(error.localizedDescription)")
             }
-            tab.refresh(showHidden: showHiddenFiles)
-        } catch {
-            showStatus("操作失敗: \(error.localizedDescription)")
+        }
+    }
+    
+    public func copyDroppedItems(urls: [URL], to destination: URL, in tab: TabModel) {
+        guard !urls.isEmpty else { return }
+        let showHidden = showHiddenFiles
+        let totalCount = urls.count
+        isPerformingFileOperation = true
+        showStatus("正在複製 0 / \(totalCount)...", autoDismiss: false)
+        
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPerformingFileOperation = false }
+            do {
+                try await FileSystemManager.shared.copyAsync(items: urls, to: destination) { current, total, name in
+                    Task { @MainActor [weak self] in
+                        self?.showStatus("正在複製 \(current) / \(total): \(name)", autoDismiss: false)
+                    }
+                }
+                self.showStatus("已複製 \(totalCount) 個項目")
+                tab.refreshAsync(showHidden: showHidden)
+            } catch {
+                self.showStatus("拖放複製失敗: \(error.localizedDescription)")
+            }
         }
     }
     
@@ -371,6 +429,34 @@ public final class ExplorerViewModel: ObservableObject {
         }
     }
     
+    public func deleteSelectedItemsAsync(items: [URL]? = nil, moveToTrash: Bool = true) {
+        guard let tab = activeTab else { return }
+        let itemsToDelete = items ?? Array(tab.selectedURLs)
+        guard !itemsToDelete.isEmpty else { return }
+        
+        let showHidden = showHiddenFiles
+        let totalCount = itemsToDelete.count
+        isPerformingFileOperation = true
+        showStatus("正在刪除 0 / \(totalCount)...", autoDismiss: false)
+        
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPerformingFileOperation = false }
+            do {
+                try await FileSystemManager.shared.deleteAsync(items: itemsToDelete, moveToTrash: moveToTrash) { current, total, name in
+                    Task { @MainActor [weak self] in
+                        self?.showStatus("正在刪除 \(current) / \(total): \(name)", autoDismiss: false)
+                    }
+                }
+                tab.selectedURLs.subtract(itemsToDelete)
+                tab.refreshAsync(showHidden: showHidden)
+                self.showStatus(LocalizationManager.shared.tr("menu_delete_count", totalCount))
+            } catch {
+                self.showStatus("刪除失敗: \(error.localizedDescription)")
+            }
+        }
+    }
+    
     public func duplicateSelectedItems(items: [URL]? = nil) {
         guard let tab = activeTab else { return }
         let items = items ?? Array(tab.selectedURLs)
@@ -381,6 +467,33 @@ public final class ExplorerViewModel: ObservableObject {
             showStatus(LocalizationManager.shared.tr("menu_duplicate_count", items.count))
         } catch {
             showStatus("重製失敗: \(error.localizedDescription)")
+        }
+    }
+    
+    public func duplicateSelectedItemsAsync(items: [URL]? = nil) {
+        guard let tab = activeTab else { return }
+        let targets = items ?? Array(tab.selectedURLs)
+        guard !targets.isEmpty else { return }
+        
+        let showHidden = showHiddenFiles
+        let totalCount = targets.count
+        isPerformingFileOperation = true
+        showStatus("正在製作複本 0 / \(totalCount)...", autoDismiss: false)
+        
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPerformingFileOperation = false }
+            do {
+                try await FileSystemManager.shared.duplicateAsync(items: targets) { current, total, name in
+                    Task { @MainActor [weak self] in
+                        self?.showStatus("正在製作複本 \(current) / \(total): \(name)", autoDismiss: false)
+                    }
+                }
+                tab.refreshAsync(showHidden: showHidden)
+                self.showStatus(LocalizationManager.shared.tr("menu_duplicate_count", totalCount))
+            } catch {
+                self.showStatus("重製失敗: \(error.localizedDescription)")
+            }
         }
     }
     
@@ -452,10 +565,13 @@ public final class ExplorerViewModel: ObservableObject {
         }
     }
     
-    public func showStatus(_ message: String) {
+    public func showStatus(_ message: String, autoDismiss: Bool = true) {
+        statusDismissTask?.cancel()
         self.statusMessage = message
-        Task {
+        guard autoDismiss else { return }
+        statusDismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, let self else { return }
             if self.statusMessage == message {
                 self.statusMessage = nil
             }

@@ -48,12 +48,17 @@ public struct VolumeInfo: Identifiable, Hashable, Sendable {
     }
     
     @MainActor
-    public var formattedDescription: String {
+    private static let volumeByteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB, .useTB]
         formatter.countStyle = .file
-        let freeStr = formatter.string(fromByteCount: freeBytes)
-        let totalStr = formatter.string(fromByteCount: totalBytes)
+        return formatter
+    }()
+    
+    @MainActor
+    public var formattedDescription: String {
+        let freeStr = Self.volumeByteFormatter.string(fromByteCount: freeBytes)
+        let totalStr = Self.volumeByteFormatter.string(fromByteCount: totalBytes)
         return LocalizationManager.shared.tr("volume_free_description", freeStr, totalStr)
     }
 }
@@ -84,7 +89,7 @@ public final class FileSystemManager: Sendable {
         var volumeKind: String?
     }
     
-    private static let hiddenSystemVolumeNames: Set<String> = [
+    private nonisolated static let hiddenSystemVolumeNames: Set<String> = [
         "recovery",
         "preboot",
         "vm",
@@ -99,7 +104,7 @@ public final class FileSystemManager: Sendable {
     ]
     
     /// Returns true if the URL/name represents an internal macOS system volume that should not appear in the sidebar.
-    public static func isSystemHiddenVolume(url: URL, name: String) -> Bool {
+    public nonisolated static func isSystemHiddenVolume(url: URL, name: String) -> Bool {
         let path = url.standardizedFileURL.path
         if path == "/" {
             return false
@@ -130,32 +135,71 @@ public final class FileSystemManager: Sendable {
         return false
     }
     
-    /// Loads children for a given directory URL.
+    /// Loads children for a given directory URL synchronously (uses prefetched URLResourceValues to avoid extra syscalls).
     public func contents(of directoryURL: URL, showHidden: Bool = false) -> [FileItem] {
-        let fileManager = FileManager.default
+        let folderLabel = LocalizationManager.shared.tr("folder")
+        let fileLabel = LocalizationManager.shared.tr("file")
+        return Self.loadContentsOffMain(
+            of: directoryURL,
+            showHidden: showHidden,
+            folderLabel: folderLabel,
+            fileLabel: fileLabel
+        )
+    }
+    
+    /// Loads children for a given directory URL on a background thread without blocking the UI.
+    public func contentsAsync(of directoryURL: URL, showHidden: Bool = false) async -> [FileItem] {
+        let folderLabel = LocalizationManager.shared.tr("folder")
+        let fileLabel = LocalizationManager.shared.tr("file")
+        return await Task.detached(priority: .userInitiated) {
+            Self.loadContentsOffMain(
+                of: directoryURL,
+                showHidden: showHidden,
+                folderLabel: folderLabel,
+                fileLabel: fileLabel
+            )
+        }.value
+    }
+    
+    private nonisolated static func loadContentsOffMain(
+        of directoryURL: URL,
+        showHidden: Bool,
+        folderLabel: String,
+        fileLabel: String
+    ) -> [FileItem] {
+        let fileManager = FileManager()
         let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        let prefetchKeys = FileItem.directoryPrefetchKeys
+        let prefetchKeySet = Set(prefetchKeys)
         var items: [FileItem]
         
         do {
             let urls = try fileManager.contentsOfDirectory(
                 at: directoryURL,
-                includingPropertiesForKeys: [
-                    .isDirectoryKey,
-                    .isPackageKey,
-                    .isVolumeKey,
-                    .fileSizeKey,
-                    .creationDateKey,
-                    .contentModificationDateKey,
-                    .localizedTypeDescriptionKey
-                ],
+                includingPropertiesForKeys: prefetchKeys,
                 options: options
             )
-            items = urls.map { FileItem(url: $0) }
+            items = urls.map { url in
+                let values = try? url.resourceValues(forKeys: prefetchKeySet)
+                return FileItem(
+                    url: url,
+                    prefetchedValues: values,
+                    folderLabel: folderLabel,
+                    fileLabel: fileLabel
+                )
+            }
         } catch {
             // Fallback to contentsOfDirectory(atPath:) for FSKit / FAT32 / exFAT volumes where resource key prefetch may fail
             if let names = try? fileManager.contentsOfDirectory(atPath: directoryURL.path) {
                 let filteredNames = showHidden ? names : names.filter { !$0.hasPrefix(".") }
-                items = filteredNames.map { FileItem(url: directoryURL.appendingPathComponent($0)) }
+                items = filteredNames.map { name in
+                    FileItem(
+                        url: directoryURL.appendingPathComponent(name),
+                        prefetchedValues: nil,
+                        folderLabel: folderLabel,
+                        fileLabel: fileLabel
+                    )
+                }
             } else {
                 print("Failed to load contents of \(directoryURL.path): \(error)")
                 items = []
@@ -164,11 +208,16 @@ public final class FileSystemManager: Sendable {
         
         if directoryURL.standardizedFileURL.path == "/" {
             var seenPaths = Set(items.map { $0.url.standardizedFileURL.path })
-            for vol in getMountedVolumes(autoMountRemovable: false) where !vol.isRoot {
+            for vol in Self.scanMountedVolumesOffMain() where !vol.isRoot {
                 let volPath = vol.url.standardizedFileURL.path
                 if !seenPaths.contains(volPath) {
                     seenPaths.insert(volPath)
-                    items.append(FileItem(url: vol.url))
+                    items.append(FileItem(
+                        url: vol.url,
+                        prefetchedValues: nil,
+                        folderLabel: folderLabel,
+                        fileLabel: fileLabel
+                    ))
                 }
             }
         }
@@ -178,7 +227,18 @@ public final class FileSystemManager: Sendable {
     
     /// Returns mounted local volumes (disks), including SD cards and removable drives that macOS may hide from skipHiddenVolumes.
     public func getMountedVolumes(autoMountRemovable: Bool = true) -> [VolumeInfo] {
-        let fileManager = FileManager.default
+        Self.scanMountedVolumesOffMain()
+    }
+    
+    /// Returns mounted local volumes on a background thread without blocking the UI.
+    public func getMountedVolumesAsync() async -> [VolumeInfo] {
+        await Task.detached(priority: .userInitiated) {
+            Self.scanMountedVolumesOffMain()
+        }.value
+    }
+    
+    private nonisolated static func scanMountedVolumesOffMain() -> [VolumeInfo] {
+        let fileManager = FileManager()
         let keys: [URLResourceKey] = [
             .volumeNameKey,
             .volumeLocalizedNameKey,
@@ -194,11 +254,12 @@ public final class FileSystemManager: Sendable {
         var candidateURLsByPath: [String: URL] = [:]
         var statfsByPath: [String: StatFSInfo] = [:]
         var daByPath: [String: DADiskMetadata] = [:]
+        var existingBSDNames = Set<String>()
         
         func addCandidate(_ rawURL: URL) {
             let normalized = normalizeVolumeURL(rawURL)
             let path = normalized.path
-            guard !Self.isSystemHiddenVolume(url: normalized, name: normalized.lastPathComponent) else {
+            guard !isSystemHiddenVolume(url: normalized, name: normalized.lastPathComponent) else {
                 return
             }
             if candidateURLsByPath[path] == nil {
@@ -224,23 +285,27 @@ public final class FileSystemManager: Sendable {
         for info in readStatFSMounts() {
             let url = normalizeVolumeURL(URL(fileURLWithPath: info.mountPath))
             statfsByPath[url.path] = info
+            if info.bsdName.hasPrefix("/dev/disk") {
+                existingBSDNames.insert(String(info.bsdName.dropFirst("/dev/".count)))
+            }
             addCandidate(url)
         }
         
-        // Source 4: DiskArbitration scan for SD cards / removable media (and mount unmounted removable leaves)
+        // Source 4: DiskArbitration scan ONLY for actually existing /dev/disk* nodes (avoids 1,088 blind calls)
+        if let devEntries = try? fileManager.contentsOfDirectory(atPath: "/dev") {
+            for entry in devEntries where entry.hasPrefix("disk") {
+                existingBSDNames.insert(entry)
+            }
+        }
+        
         let daSession = DASessionCreate(kCFAllocatorDefault)
         if let session = daSession {
-            for d in 0..<64 {
-                let wholeName = "disk\(d)"
-                if let wholeDisk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, wholeName) {
-                    let meta = extractDADiskMetadata(for: wholeDisk)
-                    handleDADiskCandidate(wholeDisk, metadata: meta, autoMountRemovable: autoMountRemovable, daByPath: &daByPath, addCandidate: addCandidate)
-                }
-                for s in 1...16 {
-                    let partName = "disk\(d)s\(s)"
-                    guard let partDisk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, partName) else { continue }
-                    let meta = extractDADiskMetadata(for: partDisk)
-                    handleDADiskCandidate(partDisk, metadata: meta, autoMountRemovable: autoMountRemovable, daByPath: &daByPath, addCandidate: addCandidate)
+            for bsdName in existingBSDNames {
+                guard let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsdName) else { continue }
+                let meta = extractDADiskMetadata(for: disk)
+                if let pathURL = meta.volumePath {
+                    daByPath[pathURL.path] = meta
+                    addCandidate(pathURL)
                 }
             }
         }
@@ -269,7 +334,7 @@ public final class FileSystemManager: Sendable {
             let isRoot = (path == "/") || (values?.volumeIsRootFileSystem ?? false)
             let resolvedName = resolveVolumeName(url: url, values: values, daMeta: daMeta, isRoot: isRoot)
             
-            if Self.isSystemHiddenVolume(url: url, name: resolvedName) {
+            if isSystemHiddenVolume(url: url, name: resolvedName) {
                 continue
             }
             
@@ -315,7 +380,7 @@ public final class FileSystemManager: Sendable {
     
     // MARK: - Volume Discovery Helpers
     
-    private func normalizeVolumeURL(_ url: URL) -> URL {
+    private nonisolated static func normalizeVolumeURL(_ url: URL) -> URL {
         let standardized = url.standardizedFileURL
         if standardized.path == "/" {
             return URL(fileURLWithPath: "/")
@@ -329,7 +394,7 @@ public final class FileSystemManager: Sendable {
         return URL(fileURLWithPath: standardized.path)
     }
     
-    private func readStatFSMounts() -> [StatFSInfo] {
+    private nonisolated static func readStatFSMounts() -> [StatFSInfo] {
         var count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return [] }
         
@@ -359,7 +424,7 @@ public final class FileSystemManager: Sendable {
         return result
     }
     
-    private func extractDADiskMetadata(for disk: DADisk) -> DADiskMetadata {
+    private nonisolated static func extractDADiskMetadata(for disk: DADisk) -> DADiskMetadata {
         let desc = (DADiskCopyDescription(disk) as? [String: Any]) ?? [:]
         var wholeDesc: [String: Any] = [:]
         if let whole = DADiskCopyWholeDisk(disk),
@@ -388,7 +453,7 @@ public final class FileSystemManager: Sendable {
         return meta
     }
     
-    private func isSDCardDescription(_ desc: [String: Any]) -> Bool {
+    private nonisolated static func isSDCardDescription(_ desc: [String: Any]) -> Bool {
         if let proto = desc[kDADiskDescriptionDeviceProtocolKey as String] as? String {
             let lower = proto.lowercased()
             if lower.contains("secure digital") || lower == "sd" || lower.contains("sd ") || lower.contains(" sd") || lower.contains("sdio") {
@@ -406,20 +471,7 @@ public final class FileSystemManager: Sendable {
         return false
     }
     
-    private func handleDADiskCandidate(
-        _ disk: DADisk,
-        metadata: DADiskMetadata,
-        autoMountRemovable: Bool,
-        daByPath: inout [String: DADiskMetadata],
-        addCandidate: (URL) -> Void
-    ) {
-        if let pathURL = metadata.volumePath {
-            daByPath[pathURL.path] = metadata
-            addCandidate(pathURL)
-        }
-    }
-    
-    private func resolveVolumeName(url: URL, values: URLResourceValues?, daMeta: DADiskMetadata?, isRoot: Bool) -> String {
+    private nonisolated static func resolveVolumeName(url: URL, values: URLResourceValues?, daMeta: DADiskMetadata?, isRoot: Bool) -> String {
         if let localized = values?.volumeLocalizedName, !localized.isEmpty {
             return localized
         }
@@ -436,7 +488,7 @@ public final class FileSystemManager: Sendable {
         return last.isEmpty ? url.path : last
     }
     
-    private func resolveVolumeCapacity(
+    private nonisolated static func resolveVolumeCapacity(
         url: URL,
         values: URLResourceValues?,
         statInfo: StatFSInfo?,
@@ -579,6 +631,96 @@ public final class FileSystemManager: Sendable {
             let parent = url.deletingLastPathComponent()
             try copy(items: [url], to: parent)
         }
+    }
+    
+    // MARK: - Background Async Batch File Operations
+    
+    private nonisolated static func uniqueCopyDestination(for sourceURL: URL, in destinationDirectory: URL, using fileManager: FileManager) -> URL {
+        var destURL = destinationDirectory.appendingPathComponent(sourceURL.lastPathComponent)
+        var counter = 2
+        let ext = sourceURL.pathExtension
+        let base = (sourceURL.lastPathComponent as NSString).deletingPathExtension
+        
+        while fileManager.fileExists(atPath: destURL.path) {
+            if ext.isEmpty {
+                destURL = destinationDirectory.appendingPathComponent("\(base) - 複製本 (\(counter))")
+            } else {
+                destURL = destinationDirectory.appendingPathComponent("\(base) - 複製本 (\(counter)).\(ext)")
+            }
+            counter += 1
+        }
+        return destURL
+    }
+    
+    /// Copy items to a directory on a background thread with per-item progress callbacks.
+    public func copyAsync(
+        items: [URL],
+        to destinationDirectory: URL,
+        onProgress: (@Sendable (Int, Int, String) -> Void)? = nil
+    ) async throws {
+        let total = items.count
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            for (idx, url) in items.enumerated() {
+                onProgress?(idx + 1, total, url.lastPathComponent)
+                let destURL = Self.uniqueCopyDestination(for: url, in: destinationDirectory, using: fm)
+                try fm.copyItem(at: url, to: destURL)
+            }
+        }.value
+    }
+    
+    /// Move items to a directory on a background thread with per-item progress callbacks.
+    public func moveAsync(
+        items: [URL],
+        to destinationDirectory: URL,
+        onProgress: (@Sendable (Int, Int, String) -> Void)? = nil
+    ) async throws {
+        let total = items.count
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            for (idx, url) in items.enumerated() {
+                onProgress?(idx + 1, total, url.lastPathComponent)
+                let destURL = destinationDirectory.appendingPathComponent(url.lastPathComponent)
+                try fm.moveItem(at: url, to: destURL)
+            }
+        }.value
+    }
+    
+    /// Duplicate items in-place on a background thread with per-item progress callbacks.
+    public func duplicateAsync(
+        items: [URL],
+        onProgress: (@Sendable (Int, Int, String) -> Void)? = nil
+    ) async throws {
+        let total = items.count
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            for (idx, url) in items.enumerated() {
+                onProgress?(idx + 1, total, url.lastPathComponent)
+                let parent = url.deletingLastPathComponent()
+                let destURL = Self.uniqueCopyDestination(for: url, in: parent, using: fm)
+                try fm.copyItem(at: url, to: destURL)
+            }
+        }.value
+    }
+    
+    /// Delete or trash items on a background thread with per-item progress callbacks.
+    public func deleteAsync(
+        items: [URL],
+        moveToTrash: Bool = true,
+        onProgress: (@Sendable (Int, Int, String) -> Void)? = nil
+    ) async throws {
+        let total = items.count
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            for (idx, url) in items.enumerated() {
+                onProgress?(idx + 1, total, url.lastPathComponent)
+                if moveToTrash {
+                    try fm.trashItem(at: url, resultingItemURL: nil)
+                } else {
+                    try fm.removeItem(at: url)
+                }
+            }
+        }.value
     }
     
     /// Open in default app.

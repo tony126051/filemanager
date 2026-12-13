@@ -337,4 +337,28 @@ struct filemanagerTests {
         #expect(!vm.mountedVolumes.isEmpty)
         #expect(vm.mountedVolumes.contains(where: { $0.isRoot }))
     }
+    
+    @Test func testAsyncCopyAndContentsPerformanceHelpers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("async_perf_test_\(UUID().uuidString)")
+        let srcDir = root.appendingPathComponent("src")
+        let dstDir = root.appendingPathComponent("dst")
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        
+        let fs = FileSystemManager.shared
+        let f1 = try fs.createFile(in: srcDir, name: "a.txt", content: Data(repeating: 65, count: 1024))
+        let f2 = try fs.createFile(in: srcDir, name: "b.txt", content: Data(repeating: 66, count: 2048))
+        
+        let items = await fs.contentsAsync(of: srcDir, showHidden: false)
+        #expect(items.count == 2)
+        
+        let tab = TabModel(initialURL: srcDir)
+        tab.selectAll()
+        #expect(tab.selectedFilesTotalBytes == 3072)
+        
+        try await fs.copyAsync(items: [f1, f2], to: dstDir)
+        let copied = await fs.contentsAsync(of: dstDir, showHidden: false)
+        #expect(copied.count == 2)
+    }
 }
